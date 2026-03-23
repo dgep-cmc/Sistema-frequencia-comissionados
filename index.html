@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Frequência Comissionados - CMC</title>
+    
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+    
+    <style>
+        body { background-color: #f8f9fa; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        .card { border: none; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
+        .logo-camara { max-height: 80px; object-fit: contain; }
+        
+        /* Ajuste para inputs numéricos pequenos na tabela */
+        .input-num { width: 70px; text-align: center; }
+        
+        /* Larguras fixas para as colunas de controle para não quebrar o layout */
+        .col-presenca { width: 140px; }
+        .col-controle { width: 90px; }
+    </style>
+</head>
+<body>
+
+<div class="container mt-4 mb-5">
+    <div class="card p-4 p-md-5">
+        
+        <div class="text-center border-bottom mb-4 pb-4">
+            <img id="imgLogo" src="logo_cmc.png" alt="Logo CMC" class="logo-camara mb-3" onerror="this.style.display='none';">
+            <h2 class="text-primary fw-bold mb-1">Formulário de Frequência</h2>
+            <p class="text-muted mb-3">Cargos em Comissão - Câmara Municipal de Curitiba</p>
+            
+            <div id="statusConexao" class="badge bg-secondary p-2">Aguardando inicialização...</div>
+        </div>
+
+        <div id="areaFallback" class="alert alert-warning d-none mb-4 shadow-sm">
+            <h6 class="fw-bold">⚠️ A conexão automática foi bloqueada pelo navegador ou rede.</h6>
+            <p class="mb-2 small">Para continuar, baixe a planilha do Google como CSV e faça o upload abaixo:</p>
+            <input type="file" id="inputArquivoCSV" accept=".csv" class="form-control form-control-sm w-50">
+        </div>
+
+        <div class="row mb-4 bg-light p-3 border rounded">
+            <div class="col-md-8">
+                <label class="form-label fw-bold">1. Lotação (Gabinete):</label>
+                <select id="selectGabinete" class="form-select border-primary" disabled>
+                    <option value="">Aguarde o carregamento...</option>
+                </select>
+            </div>
+            <div class="col-md-4 mt-3 mt-md-0">
+                <label class="form-label fw-bold">2. Mês/Ano de Referência:</label>
+                <input type="month" id="inputMesAno" class="form-control border-primary">
+            </div>
+        </div>
+
+        <div id="areaTabela" class="d-none">
+            <div class="d-flex justify-content-between align-items-center mb-3 bg-white p-3 border rounded">
+                <h5 class="mb-0 text-secondary">Lotação: <span id="spanLotacao" class="text-primary fw-bold"></span></h5>
+                <h5 class="mb-0 text-secondary">Vereador(a): <span id="spanVereador" class="text-primary fw-bold"></span></h5>
+            </div>
+            
+            <div class="table-responsive border rounded shadow-sm">
+                <table class="table table-hover align-middle bg-white mb-0 text-center">
+                    <thead class="table-light">
+                        <tr>
+                            <th class="text-start" style="width: 100px;">Matrícula</th>
+                            <th class="text-start">Nome do Servidor</th>
+                            <th class="col-presenca">Presença</th>
+                            <th class="col-controle">Faltas (dias)</th>
+                            <th class="col-controle">Atestados* (dias)</th>
+                            <th class="col-controle">Férias (dias)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tabelaBody">
+                        </tbody>
+                </table>
+            </div>
+
+            <div class="d-flex justify-content-between mt-4 border-top pt-4">
+                <button id="btnLimpar" class="btn btn-outline-secondary fw-bold">🔄 Limpar Seleção</button>
+                <button id="btnGerarPDF" class="btn btn-success btn-lg px-5 fw-bold shadow">📄 Gerar Relatório PDF</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Link CSV fornecido
+    const LINK_CSV = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQBfAQVTVAHOnwwyNHd5p-C5XRlnPuQpoCiVKL0Q3xRVS6F2pMsZA2Izi2vR0Yeea7CqOyFRzmJhdng/pub?gid=0&single=true&output=csv";
+    
+    let baseGeral = [];
+
+    // Inicializa a página
+    window.addEventListener('DOMContentLoaded', () => {
+        // Preenche o input de data com o mês atual
+        const data = new Date();
+        // Ajuste para pegar o mês anterior, que é o padrão de envio
+        let mes = data.getMonth(); // getMonth() é 0-indexed (janeiro = 0)
+        let ano = data.getFullYear();
+        
+        if (mes === 0) { // Se for janeiro, pega dezembro do ano anterior
+            mes = 12;
+            ano = ano - 1;
+        }
+        
+        document.getElementById("inputMesAno").value = `${ano}-${String(mes).padStart(2, '0')}`;
+        
+        tentaConectarPlanilha();
+    });
+
+    // Função que tenta ler a planilha automaticamente via URL
+    function tentaConectarPlanilha() {
+        const status = document.getElementById("statusConexao");
+        status.className = "badge bg-info p-2";
+        status.innerHTML = "Conectando ao Google Sheets...";
+
+        Papa.parse(LINK_CSV, {
+            download: true,
+            header: true,
+            skipEmptyLines: true,
+            complete: function(results) {
+                if (results.data && results.data.length > 0) {
+                    processarDados(results.data);
+                    status.className = "badge bg-success p-2";
+                    status.innerHTML = "✓ Base carregada automaticamente";
+                    // Esconde o status após um tempo
+                    setTimeout(() => { status.style.visibility = 'hidden'; }, 3000);
+                } else {
+                    falhaConexao();
+                }
+            },
+            error: function() {
+                falhaConexao();
+            }
+        });
+    }
+
+    // Se a conexão falhar, exibe o upload manual (Plano B)
+    function falhaConexao() {
+        const status = document.getElementById("statusConexao");
+        status.className = "badge bg-danger p-2";
+        status.innerHTML = "⚠ Conexão automática falhou";
+        
+        document.getElementById("selectGabinete").innerHTML = '<option value="">Use a opção de upload acima.</option>';
+        document.getElementById("areaFallback").classList.remove("d-none");
+    }
+
+    // Leitura manual do arquivo CSV (Caso o Plano B seja usado)
+    document.getElementById("inputArquivoCSV").addEventListener("change", function(e) {
+        const file = e.target.files[0];
+        if(!file) return;
+
+        Papa.parse(file, {
+            header: true,
+            skipEmptyLines: true,
+            complete: function(results) {
+                processarDados(results.data);
+                const status = document.getElementById("statusConexao");
+                status.className = "badge bg-success p-2";
+                status.innerHTML = "✓ Base carregada por arquivo";
+                document.getElementById("areaFallback").classList.add("d-none");
+            }
+        });
+    });
+
+    // Função central para processar os dados (seja da URL ou do Arquivo)
+    function processarDados(dados) {
+        baseGeral = dados;
+        
+        // Pega os gabinetes sem repetição (trata as variações do nome da coluna)
+        const listaGabinetes = [...new Set(baseGeral.map(item => item["Lotação"] || item["Lotação (Gabinete)"] || item["Lotacao"]))].filter(Boolean);
+        
+        const select = document.getElementById("selectGabinete");
+        select.innerHTML = '<option value="">Selecione o gabinete...</option>';
+        
+        listaGabinetes.forEach(gab => {
+            select.innerHTML += `<option value="${gab}">${gab}</option>`;
+        });
+        
+        select.disabled = false;
+    }
+
+    // Ao selecionar um gabinete
+    document.getElementById("selectGabinete").addEventListener("change", (e) => {
+        const gabinete = e.target.value;
+        const tbody = document.getElementById("tabelaBody");
+        tbody.innerHTML = "";
+
+        if (!gabinete) {
+            document.getElementById("areaTabela").classList.add("d-none");
+            return;
+        }
+
+        // Filtra os servidores do gabinete escolhido
+        const servidores = baseGeral.filter(s => (s["Lotação"] || s["Lotação (Gabinete)"] || s["Lotacao"]) === gabinete);
+        
+        if (servidores.length > 0) {
+            const vereador = servidores[0]["Vereador"] || servidores[0]["Vereador Responsável"];
+            document.getElementById("spanLotacao").textContent = gabinete;
+            document.getElementById("spanVereador").textContent = vereador || "N/A";
+
+            servidores.forEach((servidor, i) => {
+                const matricula = servidor["Matrícula"] || servidor["Matricula"] || "";
+                const nome = servidor["Nome do Servidor"] || servidor["Nome"] || "";
+
+                // Geração da linha da tabela adaptada com as novas colunas
+                tbody.innerHTML += `
+                    <tr>
+                        <td class="text-secondary fw-bold text-start">${matricula}</td>
+                        <td class="fw-bold text-dark text-start">${nome}</td>
+                        <td>
+                            <select class="form-select form-select-sm border-secondary" id="presenca-${i}">
+                                <option value="integral">Integral</option>
+                                <option value="parcial">Parcial</option>
+                            </select>
+                        </td>
+                        <td>
+                            <input type="number" class="form-control form-control-sm input-num border-secondary mx-auto" id="faltas-${i}" min="0" placeholder="0">
+                        </td>
+                        <td>
+                            <input type="number" class="form-control form-control-sm input-num border-secondary mx-auto" id="atestados-${i}" min="0" placeholder="0">
+                        </td>
+                        <td>
+                            <input type="number" class="form-control form-control-sm input-num border-secondary mx-auto" id="ferias-${i}" min="0" placeholder="0">
+                        </td>
+                    </tr>
+                `;
+            });
+            document.getElementById("areaTabela").classList.remove("d-none");
+        }
+    });
+
+    // Botão Limpar
+    document.getElementById("btnLimpar").addEventListener("click", () => {
+        document.getElementById("selectGabinete").value = "";
+        document.getElementById("areaTabela").classList.add("d-none");
+    });
+
+    // =========================================================================================
+    // 📄 GERAÇÃO DO PDF REVISADA E ADAPTADA
+    // =========================================================================================
+    document.getElementById("btnGerarPDF").addEventListener("click", () => {
+        const { jsPDF } = window.jspdf;
+        // Definindo orientação retrato, unidade mm, formato A4
+        const doc = new jsPDF('p', 'mm', 'a4');
+        
+        const mesAno = document.getElementById("inputMesAno").value;
+        if(!mesAno) return alert("Selecione o Mês/Ano.");
+        
+        const [ano, mes] = mesAno.split('-');
+        // Array de meses para conversão do nome
+        const mesesNome = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+        const nomeMes = mesesNome[parseInt(mes) - 1].toUpperCase();
+        
+        const gabinete = document.getElementById("spanLotacao").textContent;
+        const vereador = document.getElementById("spanVereador").textContent;
+
+        // --- INCLUSÃO DA LOGO CORRIGINDO DISTORÇÃO ---
+        try {
+            const img = document.getElementById("imgLogo");
+            // Se a imagem carregou na tela, tentamos embutir
+            if (img.complete && img.naturalHeight !== 0) {
+                // Dimensões originais da imagem na tela (para cálculo de proporção)
+                const originalWidth = img.naturalWidth;
+                const originalHeight = img.naturalHeight;
+                const ratio = originalWidth / originalHeight;
+
+                // Definimos uma largura fixa desejada em mm no PDF
+                const desiredWidthMM = 22; 
+                // Calculamos a altura proporcional para não distorcer
+                const calculatedHeightMM = desiredWidthMM / ratio;
+
+                // Posição centralizada no topo (Margem esquerda ajustada para centralizar)
+                // A4 tem 210mm de largura. (210 - desiredWidthMM) / 2
+                const posX = (210 - desiredWidthMM) / 2;
+                
+                // doc.addImage(imageData, format, x, y, width, height)
+                // Usando 'PNG' como formato genérico, jsPDF costuma converter internamente.
+                doc.addImage(img, 'PNG', posX, 10, desiredWidthMM, calculatedHeightMM);
+            }
+        } catch(e) {
+            console.warn("Aviso: Não foi possível incluir a logo no PDF devido a restrições do navegador sobre arquivos locais.");
+        }
+
+        // --- CABEÇALHO REVISADO E CENTRALIZADO ---
+        doc.setFontSize(11); doc.setFont("helvetica", "bold");
+        doc.text("FORMULÁRIO DE FREQUÊNCIA DE SERVIDORES", 105, 30, { align: 'center' });
+        doc.text("OCUPANTES DE CARGOS DE PROVIMENTO EM COMISSÃO", 105, 35, { align: 'center' });
+        doc.text("Câmara Municipal de Curitiba", 105, 40, { align: 'center' });
+        
+        // --- TEXTO PADRÃO ATUALIZADO (DGEP E LEI 16.546/2025) ---
+        doc.setFontSize(10); doc.setFont("helvetica", "normal");
+        doc.text("À", 14, 50);
+        doc.setFont("helvetica", "bold");
+        doc.text("Diretoria de Gestão de Pessoas (DGEP),", 14, 54);
+        
+        doc.setFont("helvetica", "normal");
+        // Substituindo os placeholders [MÊS] e [ANO]
+        const textoLegal = `Em atenção ao disposto Lei Municipal nº 16.546/2025, que dispõe sobre o controle de frequência de servidores ocupantes de cargo de provimento em comissão, informamos, conforme demonstrado a seguir, a frequência dos servidores lotados neste Gabinete, relativa ao mês de ${nomeMes} de ${ano}.`;
+        
+        // Margem esquerda 14, Margem superior 60, Largura máxima 182, alinhamento justificado
+        doc.text(textoLegal, 14, 60, { maxWidth: 182, align: 'justify' });
+
+        doc.setFont("helvetica", "bold");
+        doc.text(`Lotação: ${gabinete}`, 14, 78);
+        doc.text(`Vereador responsável: ${vereador}`, 14, 83);
+
+        // --- LEITURA DOS NOVOS DADOS DA TABELA ---
+        const dadosPDF = [];
+        const linhasTabelaHTML = document.querySelectorAll("#tabelaBody tr");
+        
+        linhasTabelaHTML.forEach((tr, i) => {
+            // Colunas fixas (texto)
+            const mat = tr.cells[0].innerText;
+            const nome = tr.cells[1].innerText;
+            
+            // Lendo os valores dos novos inputs inseridos pelo usuário
+            const presenca = document.getElementById(`presenca-${i}`).value.toUpperCase(); // INTEGRAL / PARCIAL
+            const faltas = document.getElementById(`faltas-${i}`).value || "0"; // Dias de falta
+            const atestados = document.getElementById(`atestados-${i}`).value || "0"; // Dias de atestado
+            const ferias = document.getElementById(`ferias-${i}`).value || "0"; // Dias de férias
+            
+            // Montando a linha de dados para a tabela do jsPDF-AutoTable
+            dadosPDF.push([
+                mat, 
+                nome,
+                presenca,  // Coluna 3: Presença
+                faltas,    // Coluna 4: Faltas
+                atestados, // Coluna 5: Atestados
+                ferias     // Coluna 6: Férias
+            ]);
+        });
+
+        // --- GERANDO A TABELA NO PDF (ADAPTADA ÀS NOVAS COLUNAS) ---
+        doc.autoTable({ 
+            startY: 90, // Começa logo abaixo da identificação do gabinete
+            theme: 'grid', // Estilo com linhas de grade
+            headStyles: { 
+                fillColor: [230, 230, 230], // Cor de fundo cinza claro para o cabeçalho
+                textColor: [0,0,0],        // Texto preto
+                fontStyle: 'bold',         // Negrito
+                halign: 'center'           // Centralizado horizontalmente
+            }, 
+            // Novos cabeçalhos da tabela do PDF
+            head: [['Matrícula', 'Nome do Servidor', 'Presença', 'Faltas (dias)', 'Atestados* (dias)', 'Férias (dias)']], 
+            body: dadosPDF,
+            styles: { 
+                fontSize: 9,      // Fonte ligeiramente menor para caber tudo
+                halign: 'center', // Centraliza os dados das colunas por padrão
+                valign: 'middle'  // Centraliza verticalmente na célula
+            },
+            // Ajustes específicos de coluna
+            columnStyles: {
+                0: { halign: 'left', fontStyle: 'bold' }, // Matrícula alinhada à esquerda e negrito
+                1: { halign: 'left' }                    // Nome do Servidor alinhado à esquerda
+            }
+        });
+
+        // --- RODAPÉ E ÁREA DE ASSINATURA ---
+        let finalY = doc.lastAutoTable.finalY + 10; // 10mm abaixo da tabela
+        
+        doc.setFontSize(8); doc.setFont("helvetica", "italic");
+        doc.text("*Em caso de afastamento por motivos de saúde, enviar os atestados para saude@cmc.pr.gov.br.", 14, finalY);
+
+        doc.setFontSize(10); doc.setFont("helvetica", "normal");
+        // Pega a data de hoje para o campo "Data"
+        const dataHoje = new Date().toLocaleDateString('pt-BR');
+        doc.text(`Data: ${dataHoje}`, 14, finalY + 15);
+        
+        // Linha e texto de assinatura centralizados na página (A4 center = 105mm)
+        doc.text("____________________________________________________", 105, finalY + 35, { align: 'center' });
+        doc.text("Assinatura do Vereador ou Responsável", 105, finalY + 40, { align: 'center' });
+        doc.setFont("helvetica", "bold"); 
+        doc.text(vereador, 105, finalY + 45, { align: 'center' });
+
+        // --- TEXTO LEGAL OBRIGATÓRIO NO RODAPÉ (AJUSTADO) ---
+        doc.setFontSize(7); doc.setFont("helvetica", "normal");
+        const rodapeLegal = `Em conformidade com a Lei Municipal nº 16.546/2025, os Gabinetes Parlamentares devem enviar à Diretoria de Gestão de Pessoas (DGEP) da Câmara Municipal de Curitiba, para fins de registro e providências legais cabíveis, o formulário de controle de frequência do pessoal nomeado para cargos de provimento em comissão, relativo ao mês anterior.`;
+        
+        // Margem esquerda 14, Margem superior próxima ao fim da folha A4 (297mm)
+        doc.text(rodapeLegal, 14, 285, { maxWidth: 182, align: 'justify' });
+
+        // Nome do arquivo PDF gerado: ex Frequencia_Gabinete_01_2025_03.pdf
+        doc.save(`Frequencia_${gabinete.replace(/\s+/g, '_')}_${ano}_${mes}.pdf`);
+    });
+</script>
+
+</body>
+</html>
